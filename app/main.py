@@ -1,4 +1,7 @@
+import io
+
 from fastapi import FastAPI, File, UploadFile
+from fastapi.responses import StreamingResponse
 import spacy
 import torch
 
@@ -6,6 +9,7 @@ from PIL import Image
 from torchvision import transforms
 
 from app.models.Assignment2_1_cnn import CNN
+from app.models.Assignment3_gan import Generator 
 
 app = FastAPI()
 
@@ -43,6 +47,21 @@ transform = transforms.Compose([
     transforms.Resize((64, 64)),
     transforms.ToTensor()
 ])
+
+# Assignment 3: GAN digit generator
+NOISE_DIM = 100
+
+# Load trained MNIST GAN generator
+gan_generator = Generator(noise_dim=NOISE_DIM)
+
+gan_generator.load_state_dict(
+    torch.load(
+        "mnist_generator.pth",
+        map_location=torch.device("cpu")
+    )
+)
+
+gan_generator.eval()
 
 
 @app.get("/")
@@ -86,3 +105,24 @@ async def predict(file: UploadFile = File(...)):
     return {
         "predicted_class": classes[prediction]
     }
+
+
+# Assignment 3: Generating a hand-written digit image using the trained GAN
+@app.get("/generate-digit")
+def generate_digit():
+    noise = torch.randn(1, NOISE_DIM)
+
+    with torch.no_grad():
+        generated = gan_generator(noise)
+
+    # Undo the [-1, 1] Tanh output range back to [0, 255] pixel values
+    generated = (generated.squeeze(0).squeeze(0) + 1) / 2 * 255
+    generated = generated.clamp(0, 255).byte().numpy()
+
+    image = Image.fromarray(generated, mode="L")
+
+    buffer = io.BytesIO()
+    image.save(buffer, format="PNG")
+    buffer.seek(0)
+
+    return StreamingResponse(buffer, media_type="image/png")
