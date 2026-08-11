@@ -7,6 +7,7 @@ wheels/
 *.egg-info
 data/
 *.pth
+Assignment5/models/
 # Virtual environments
 .venv
 .DS_Store
