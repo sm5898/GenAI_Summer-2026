@@ -9,6 +9,7 @@ import torch
 
 from PIL import Image
 from torchvision import transforms
+from transformers import GPT2LMHeadModel, GPT2Tokenizer
 
 from app.models.Assignment2_1_cnn import CNN
 from app.models.Assignment3_gan import Generator
@@ -76,9 +77,17 @@ ENERGY_MODEL_PATH = "Assignment4/models/energy_model.pt"
 DIFFUSION_MODEL_PATH = "Assignment4/models/diffusion_model.pt"
 DIFFUSION_TIMESTEPS = 500  # must match train_diffusion_model.py's --timesteps
 
+# Assignment 5: GPT-2 fine-tuned on SQuAD for question-answering text
+# generation. Same lazy-loading story as the energy/diffusion models above:
+# trained separately (see Assignment5/train_gpt2_squad.py) and may not
+# exist yet.
+TEXT_GENERATION_MODEL_PATH = "Assignment5/models/gpt2-squad-formatted"
+
 _energy_model = None
 _diffusion_model = None
 _diffusion_process = None
+_text_generation_model = None
+_text_generation_tokenizer = None
 
 
 class EnergyGenerationRequest(BaseModel):
@@ -89,6 +98,12 @@ class EnergyGenerationRequest(BaseModel):
 
 class DiffusionGenerationRequest(BaseModel):
     seed: int | None = None
+
+
+class TextGenerationRequest(BaseModel):
+    question: str
+    context: str
+    max_new_tokens: int = 60
 
 
 def get_energy_model():
@@ -139,6 +154,28 @@ def get_diffusion_model():
         )
 
     return _diffusion_model, _diffusion_process
+
+
+def get_text_generation_model():
+    global _text_generation_model, _text_generation_tokenizer
+
+    if _text_generation_model is None:
+        if not os.path.exists(TEXT_GENERATION_MODEL_PATH):
+            raise HTTPException(
+                status_code=503,
+                detail=(
+                    f"Text generation model checkpoint not found at {TEXT_GENERATION_MODEL_PATH}. "
+                    "Train it first with `python Assignment5/train_gpt2_squad.py`."
+                )
+            )
+
+        tokenizer = GPT2Tokenizer.from_pretrained(TEXT_GENERATION_MODEL_PATH)
+        model = GPT2LMHeadModel.from_pretrained(TEXT_GENERATION_MODEL_PATH)
+        model.eval()
+        _text_generation_model = model
+        _text_generation_tokenizer = tokenizer
+
+    return _text_generation_model, _text_generation_tokenizer
 
 
 def image_tensor_to_png_response(image_tensor):
@@ -263,3 +300,32 @@ def generate_diffusion_image(request: DiffusionGenerationRequest = DiffusionGene
         raise HTTPException(status_code=500, detail=f"Diffusion sampling failed: {exc}")
 
     return image_tensor_to_png_response(generated.squeeze(0))
+
+
+# Assignment 5: Generating an answer with GPT-2 fine-tuned on SQuAD,
+# formatted with the same "Question / Context / Answer" prompt used
+# during training (see Assignment5/train_gpt2_squad.py).
+@app.post("/generate-answer")
+def generate_answer(request: TextGenerationRequest):
+    model, tokenizer = get_text_generation_model()
+
+    prompt = f"Question: {request.question}\nContext: {request.context}\nAnswer:"
+
+    inputs = tokenizer(prompt, return_tensors="pt")
+
+    try:
+        with torch.no_grad():
+            output_ids = model.generate(
+                **inputs,
+                max_new_tokens=request.max_new_tokens,
+                do_sample=False,
+                no_repeat_ngram_size=2,
+                pad_token_id=tokenizer.eos_token_id
+            )
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=f"Text generation failed: {exc}")
+
+    generated_text = tokenizer.decode(output_ids[0], skip_special_tokens=True)
+    answer = generated_text.split("Answer:", 1)[-1].strip()
+
+    return {"answer": answer}
